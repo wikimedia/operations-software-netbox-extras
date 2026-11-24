@@ -81,6 +81,19 @@ class Main(CustomValidator):
         ):
             self.fail("Invalid purchase date (must not be in the future)", field="cf_purchase_date")
 
+        # in_service_date
+        if instance.cf["in_service_date"] is not None:
+            if instance.cf["in_service_date"] < instance.cf["purchase_date"]:
+                self.fail(
+                    "Invalid in service date (must not be before the purchase date)",
+                    field="cf_in_service_date",
+                )
+            if instance.cf["in_service_date"] > datetime.date.today():
+                self.fail(
+                    "Invalid in service date (must not be in the future)",
+                    field="cf_in_service_date",
+                )
+
         # ticket
         ticket = str(instance.cf["ticket"])
         if ticket is None:
