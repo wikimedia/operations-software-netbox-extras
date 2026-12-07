@@ -8,7 +8,8 @@ from dcim.choices import RackStatusChoices
 
 from dcim.models import Rack
 
-FACILITY_ID_REGEX: dict[str, str] = {"eqiad": r"^[0-9]{6}\.[0-9]{4}$"}
+FACILITY_ID_REGEX: dict[str, str] = {"eqiad": r"^[0-9]{6}\.[0-9]{4}$",
+                                     "codfw": r"^[0-9]{4}\.[0-9]{3}$"}
 
 
 class Main(CustomValidator):
@@ -24,7 +25,7 @@ class Main(CustomValidator):
         regex = FACILITY_ID_REGEX.get(instance.site.slug)
         if not regex:
             if instance.facility_id:
-                self.fail(f"Invalid facility ID (must be empty except for {FACILITY_ID_REGEX.keys()})",
+                self.fail(f"Invalid facility ID (must be empty except for {list(FACILITY_ID_REGEX)})",
                           field="facility_id")
             # Sites with no policy and no facility IDs set
             return
