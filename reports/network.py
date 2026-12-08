@@ -2,6 +2,10 @@
 import re
 
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+
+from circuits.choices import CircuitStatusChoices
+from circuits.models import Circuit
 
 from dcim.choices import DeviceStatusChoices
 from dcim.constants import VIRTUAL_IFACE_TYPES
@@ -11,6 +15,9 @@ from ipam.constants import IPADDRESS_ROLES_NONUNIQUE
 from ipam.models import IPAddress
 
 from extras.reports import Report
+
+from netbox_bgp.choices import SessionStatusChoices
+from netbox_bgp.models import BGPSession
 
 from django.db.models import Count
 
@@ -23,6 +30,8 @@ EXCLUDE_STATUSES = (
 SWITCHES_ROLES = ("asw", "msw", "cloudsw")
 NETWORK_ROLES = ("asw", "cr", "mr", "pfw", "cloudsw")
 ACCESS_INTERFACES_PREFIX = ("et-", "xe-", "ge-")
+# Number of days a BGP session or circuit can have a non empty state before being reported
+STATE_MAX_AGE_DAYS = 2
 
 # The list below can be audited using https://phabricator.wikimedia.org/P67286
 NO_V6_DEVICE_NAME_PREFIXES = (
@@ -343,3 +352,56 @@ class Network(Report):
                 None,
                 f"{success} QFX5120 devices have no port speed inconsistencies within blocks of 4.",
             )
+
+    def test_bgp_state(self) -> None:
+        """Report active BGP sessions with a non empty bgp_state for more than STATE_MAX_AGE_DAYS days.
+
+        The session's last updated timestamp is used as a proxy for how long the state has been set.
+        """
+        successes = 0
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=STATE_MAX_AGE_DAYS)
+        for session in BGPSession.objects.filter(status=SessionStatusChoices.STATUS_ACTIVE).select_related(
+            "site", "device__site", "remote_as"
+        ):
+            bgp_state = session.cf.get("bgp_state")
+            if not bgp_state or session.last_updated >= cutoff:
+                successes += 1
+                continue
+            # Fall back to the device's site if the session doesn't have one
+            site = session.site or (session.device.site if session.device else None)
+            site_slug = site.slug if site else "no-site"
+            age = (now - session.last_updated).days
+            peer = session.remote_as.description or f"AS{session.remote_as.asn}"
+            self.log_failure(session, f"[{site_slug}] BGP session to {peer} is {bgp_state} for at least {age} days")
+        self.log_success(None, f"{successes} active BGP sessions with an empty or recent bgp_state.")
+
+    def test_circuit_state(self) -> None:
+        """Report active circuits with a non empty state for more than STATE_MAX_AGE_DAYS days.
+
+        The circuit's last updated timestamp is used as a proxy for how long the state has been set.
+        """
+        successes = 0
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(days=STATE_MAX_AGE_DAYS)
+        for circuit in Circuit.objects.filter(status=CircuitStatusChoices.STATUS_ACTIVE).select_related(
+            "provider", "termination_a__site", "termination_z__site"
+        ):
+            state = circuit.cf.get("state")
+            if not state or circuit.last_updated >= cutoff:
+                successes += 1
+                continue
+            # Sites of the A and Z terminations (e.g. eqiad-codfw), or only one if both are on the same site
+            site_slugs = []
+            for termination in (circuit.termination_a, circuit.termination_z):
+                if termination and termination.site:
+                    slug = termination.site.slug
+                    if slug not in site_slugs:
+                        site_slugs.append(slug)
+            site_slug = "-".join(site_slugs) or "no-site"
+            age = (now - circuit.last_updated).days
+            self.log_failure(
+                circuit,
+                f"[{site_slug}] Circuit {circuit.cid} from {circuit.provider} is {state} for at least {age} days",
+            )
+        self.log_success(None, f"{successes} active circuits with an empty or recent state.")
