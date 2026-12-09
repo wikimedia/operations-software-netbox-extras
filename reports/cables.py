@@ -34,6 +34,14 @@ CUTOFF_CRIT_DAYS = 120
 interface_ct = ContentType.objects.get_for_model(Interface)
 
 
+def _cable_site(cable: Cable) -> str:
+    """Return the slug of the first site found among the cable's terminations, or 'unknown'."""
+    for termination in cable.terminations.all():
+        if termination._site is not None:  # pylint: disable=protected-access
+            return termination._site.slug  # pylint: disable=protected-access
+    return "unknown"
+
+
 class Cables(Report):
     """Report on various cable-related errors."""
 
@@ -52,7 +60,7 @@ class Cables(Report):
 
         """
         successes = 0
-        for cable in queryset:
+        for cable in queryset.select_related("device__site"):
             if regex.match(cable.name):
                 successes += 1
             else:
@@ -61,14 +69,14 @@ class Cables(Report):
                     self.log_failure(
                         None,
                         (
-                            f"incorrectly named {label} cable termination not assigned to any device"
+                            f"Incorrectly named {label} cable termination not assigned to any device"
                             f"(interface id: {cable.id}): {cable.name}"
                         ),
                     )
                 else:
                     self.log_failure(
                         cable.device,
-                        f"incorrectly named {label} cable termination: {cable.name}",
+                        f"[{dev.site.slug}] incorrectly named {label} cable termination: {cable.name}",
                     )
 
         self.log_success(
@@ -102,9 +110,11 @@ class Cables(Report):
     def test_unterminated_cable(self) -> None:
         """All the cables should be connected on both sides."""
         successes = 0
-        for cable in Cable.objects.all():
+        for cable in Cable.objects.prefetch_related("terminations___site"):
             if not cable.a_terminations or not cable.b_terminations:
-                self.log_failure(cable, "Unterminated cable, should be connected on both sides.")
+                self.log_failure(
+                    cable, f"[{_cable_site(cable)}] Unterminated cable, should be connected on both sides."
+                )
             else:
                 successes += 1
         self.log_success(None, f"{successes} cables correctly connected.")
@@ -115,12 +125,13 @@ class Cables(Report):
         now = datetime.datetime.now(datetime.timezone.utc)
         cutoff_warn = now - datetime.timedelta(days=CUTOFF_WARN_DAYS)
         cutoff_crit = now - datetime.timedelta(days=CUTOFF_CRIT_DAYS)
-        for cable in Cable.objects.filter(status='planned'):
+        for cable in Cable.objects.filter(status='planned').prefetch_related("terminations___site"):
+            site = _cable_site(cable)
             if cable.last_updated < cutoff_warn:
-                self.log_failure(cable, f"Cable with 'planned' status for more than {CUTOFF_CRIT_DAYS} days")
+                self.log_failure(cable, f"[{site}] Cable with 'planned' status for more than {CUTOFF_CRIT_DAYS} days")
                 continue
             if cable.last_updated < cutoff_crit:
-                self.log_warning(cable, f"Cable with 'planned' status for more than {CUTOFF_WARN_DAYS} days")
+                self.log_warning(cable, f"[{site}] Cable with 'planned' status for more than {CUTOFF_WARN_DAYS} days")
                 continue
             successes += 1
         self.log_success(None, f"{successes} recent 'planned' cables.")
