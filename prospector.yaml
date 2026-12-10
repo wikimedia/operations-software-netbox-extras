@@ -39,6 +39,7 @@ pep257:
 pylint:
   disable:
     - import-error  # Custom scripts, reports and validators un in Netbox's venv
+    - no-name-in-module  # Same, and validators' sub-directories shadow Netbox apps (e.g. circuits, dcim)
     - missing-module-docstring # TODO to be re-enabled in the future
     - missing-class-docstring # TODO to be re-enabled in the future
     - missing-function-docstring # TODO to be re-enabled in the future
